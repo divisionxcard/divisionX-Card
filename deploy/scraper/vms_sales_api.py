@@ -41,6 +41,7 @@ PACKS_PER_BOX = {
     # สินค้าใหม่ 2026-08-13 (ตู้ chukes01-03) — เจ้าของยืนยันตัวเลขเอง
     "YGH UT01": 15, "TF Overdrive 01": 15, "MLP SEA02": 30, "MLP BP-01": 20,
     "PKM M5 Abyss Eye": 30,
+    "PKM M7 Hadou Seeker": 30,   # 3 ธ.ค. 2026 · ซองขยายมาตรฐาน 30 ซอง/กล่อง (แบบ M4/M5)
     "MLBB HOD - 02": 20,
     "NRT Jin - 2": 10,
     "OP 16": 24,
@@ -109,6 +110,9 @@ def map_product_to_sku(product_name: str) -> str | None:
     m = re.search(r'hand\s*of\s*destiny\s*[-–]?\s*(\d+)', name)
     if m:
         return f"MLBB HOD - {m.group(1).zfill(2)}"
+    # Pokemon M7 Hadou Seeker (3 ธ.ค. 2026) — mirror vms_stock_sync.py · ห้ามจับ "m7" ลอย ๆ (MLBB)
+    if re.search(r'\bhadou?\b', name) or re.search(r'\bpokemon\s*m\s*-?\s*7\b', name):
+        return "PKM M7 Hadou Seeker"
     # Fallback: direct map สำหรับ Naruto/Pokemon/SOLO (ชื่อไม่เป็น pattern)
     for key, sku in DIRECT_MAP.items():
         if key in name:

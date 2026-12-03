@@ -24,6 +24,7 @@
 ชุดทดสอบ
 ────────
 ชื่อสินค้าจริง 179 แบบที่เคยเจอใน machine_stock + sales (ณ 25 ส.ค. 2026) · 181 แบบ ณ 30 ต.ค. 2026 (เพิ่มชื่อ VMS ของ PKM M5 Abyss Eye ตอนเปลี่ยน id จาก PKM Ghost)
++ PKM M7 Hadou Seeker 3 ธ.ค. 2026 · มีชุด MUST_NOT ดักชื่อที่ต้องไม่ถูกแปลงผิดตัว
 ไม่ได้แต่งขึ้นเอง — เพราะบั๊กที่เกิดจริงคือ "หลังบ้านเปลี่ยนชื่อแล้วโค้ดตามไม่ทัน"
 
 ⚠️ แต่ละเคสผูกกับ **แบรนด์ที่ส่งชื่อนั้นมาจริง** เพราะสามแบรนด์ตั้งชื่อคนละแบบ:
@@ -213,6 +214,13 @@ CASES = [
     ("Pokemon Ghost ", "PKM M5 Abyss Eye", "vms"),            # VMS ส่งมีช่องว่างท้าย
     ("POKEMON M5 Abyss Eye", "PKM M5 Abyss Eye", "vms"),
     ("Pokemon M5 Abyss Eye", "PKM M5 Abyss Eye", "payif,worldwide"),
+    # 3 ธ.ค. 2026 PKM M7 Hadou Seeker ลงตู้ chukes01-03 (ชื่อ VMS จริงจาก machine_stock)
+    ("POKEMON M7 Hadou Seeker", "PKM M7 Hadou Seeker", "vms"),
+    # WW/payif ยังไม่ลงตู้ — ชื่อคาดตามรูปแบบที่สองแบรนด์นั้นใช้กับ M5 อยู่จริง
+    # ("Pokemon M5 Abyss Eye" · WW "Abyss eye loose packs" / "Abyss eye Box")
+    ("Pokemon M7 Hadou Seeker", "PKM M7 Hadou Seeker", "payif,worldwide"),
+    ("Hadou Seeker loose packs", "PKM M7 Hadou Seeker", "worldwide"),
+    ("Hadou Seeker Box", "PKM M7 Hadou Seeker", "worldwide"),
     ("POKEMON NINJA", "PKM Ninja", "vms"),
     ("Pokemon Ninja", "PKM Ninja", "payif,worldwide"),
     ("ONE PIECE PRB - 01 Box", "PRB 01", "payif"),
@@ -241,6 +249,17 @@ CASES = [
     ("Yu-Gi-Oh The Revals", "YGH The Revals", "payif"),
     ("Yuki oh Limited Over Collection", "YGH The Revals", "worldwide"),
     ("YU-GI-OH! UT01", "YGH UT01", "vms,worldwide"),
+]
+
+# ชื่อที่ "ต้องไม่" ถูกแปลงเป็น SKU ที่ระบุ — กัน map ติดผิดตัว (แบบที่มองไม่เห็น)
+# ชื่อพวกนี้แต่งขึ้นเพื่อดักกับดักโดยเฉพาะ ไม่ใช่ชื่อจริงจากตู้ · ตรวจทุกไฟล์ทุกแบรนด์
+MUST_NOT = [
+    # M7 ของ Pokemon ต้องไม่กลืนสินค้าค่ายอื่นที่มีคำว่า M7 (MLBB มีงาน/สินค้า M7)
+    ("MLBB M7 World Championship", "PKM M7 Hadou Seeker"),
+    # ชุดย่อยแบบ M2a ในอนาคต (M7a) ต้องไม่ถูกนับรวมกับ M7
+    ("Pokemon M7a", "PKM M7 Hadou Seeker"),
+    # \b หน้า hadou กันคำว่า shadow
+    ("Shadow Box", "PKM M7 Hadou Seeker"),
 ]
 
 
@@ -285,6 +304,11 @@ def main():
                 miss.append((name, want))
             elif got != want:
                 wrong.append((name, got, want))
+        for name, forbidden in MUST_NOT:
+            with contextlib.redirect_stdout(io.StringIO()):
+                got = f(name)
+            if got == forbidden:
+                wrong.append((name, got, f"ไม่ใช่ {forbidden}"))
         bad = len(miss) + len(wrong)
         failed += bad
         print(f"{'✅' if not bad else '❌'} {pathlib.Path(path).name:26} {label:24} "

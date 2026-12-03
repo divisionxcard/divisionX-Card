@@ -58,6 +58,11 @@ def map_goods_to_sku(goods_name: str) -> str | None:
     m = re.search(r'hand\s*of\s*destiny\s*[-–]?\s*(\d+)', lower)
     if m:
         return f"MLBB HOD - {m.group(1).zfill(2)}"
+    # Pokemon M7 Hadou Seeker (3 ธ.ค. 2026) — ตอนนี้อยู่แค่ตู้ chukes ใส่ไว้เผื่อมาลง WW
+    # WW มักตั้งชื่อแบบ "Abyss eye loose packs" (ไม่มีคำว่า pokemon) → จับคำว่า hadou ไว้ก่อน
+    # ⚠ ห้ามจับ "m7" ลอย ๆ — MLBB ก็มีสินค้าชื่อ M7 ได้ · \b กันคำว่า "shadow"
+    if re.search(r'\bhadou?\b', lower) or re.search(r'\bpokemon\s*m\s*-?\s*7\b', lower):
+        return "PKM M7 Hadou Seeker"
     # Fallback: direct map สำหรับ Naruto/Pokemon/SOLO
     for sub, sku in (
         # canonical names — check ก่อน

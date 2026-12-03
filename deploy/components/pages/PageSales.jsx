@@ -34,7 +34,7 @@ const SKU_ORDER = [
   // Naruto
   "NRT Jin - 1", "NRT Jin - 2", "NRT Series - 01", "NRT Series - 02",
   // Pokemon
-  "PKM Dream EX", "PKM M5 Abyss Eye", "PKM Ninja",
+  "PKM Dream EX", "PKM M5 Abyss Eye", "PKM Ninja", "PKM M7 Hadou Seeker",
   // Solo Leveling
   "SLL UA 51",
   // Yu-Gi-Oh

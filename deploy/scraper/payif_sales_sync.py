@@ -70,6 +70,7 @@ PACKS_PER_BOX = {
     "YGH UT01": 15, "TF Overdrive 01": 15, "MLP SEA02": 30, "MLP BP-01": 20,
     "MLBB HOD - 02": 20,
     "NRT Jin - 2": 10,
+    "PKM M7 Hadou Seeker": 30,   # 3 ธ.ค. 2026 · ซองขยายมาตรฐาน 30 ซอง/กล่อง (แบบ M4/M5)
 }
 
 # format วันที่ของ Vendos (จาก static config.js)

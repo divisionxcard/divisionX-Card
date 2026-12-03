@@ -47,6 +47,9 @@ def map_product_to_sku(product_name: str) -> str | None:
     m = re.search(r'hand\s*of\s*destiny\s*[-–]?\s*(\d+)', name)
     if m:
         return f"MLBB HOD - {m.group(1).zfill(2)}"
+    # Pokemon M7 Hadou Seeker (3 ธ.ค. 2026) — mirror vms_stock_sync.py · ห้ามจับ "m7" ลอย ๆ (MLBB)
+    if re.search(r'\bhadou?\b', name) or re.search(r'\bpokemon\s*m\s*-?\s*7\b', name):
+        return "PKM M7 Hadou Seeker"
     # Fallback: direct map สำหรับ Naruto/Pokemon/SOLO
     for key, sku in (
         ("naruto series - 02", "NRT Series - 02"),

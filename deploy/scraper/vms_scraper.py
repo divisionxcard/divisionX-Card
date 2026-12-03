@@ -44,6 +44,7 @@ PACKS_PER_BOX = {
     # สินค้าใหม่ 2026-08-13 (ตู้ chukes01-03) — เจ้าของยืนยันตัวเลขเอง
     "YGH UT01": 15, "TF Overdrive 01": 15, "MLP SEA02": 30, "MLP BP-01": 20,
     "PKM M5 Abyss Eye": 30,
+    "PKM M7 Hadou Seeker": 30,   # 3 ธ.ค. 2026 · ซองขยายมาตรฐาน 30 ซอง/กล่อง (แบบ M4/M5)
     "MLBB HOD - 02": 20,
     "NRT Jin - 2": 10,
     "OP 16": 24,
@@ -143,6 +144,9 @@ def map_sku(product_name: str) -> str | None:
     if m: return f"NRT Jin - {int(m.group(1))}"
     m = re.search(r'hand\s*of\s*destiny\s*[-–]?\s*(\d+)', key)
     if m: return f"MLBB HOD - {m.group(1).zfill(2)}"
+    # Pokemon M7 Hadou Seeker (3 ธ.ค. 2026) — mirror vms_stock_sync.py · ห้ามจับ "m7" ลอย ๆ (MLBB)
+    if re.search(r'\bhadou?\b', key) or re.search(r'\bpokemon\s*m\s*-?\s*7\b', key):
+        return "PKM M7 Hadou Seeker"
 
     # Naruto/Pokemon/SOLO — direct substring match (ไม่เป็น pattern prefix+number)
     # check series2 ก่อน series1 กัน prefix collision

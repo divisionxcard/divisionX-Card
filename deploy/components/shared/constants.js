@@ -61,6 +61,7 @@ export const REFILL_REPORT_SKU_ORDER = [
   "PKM Dream EX",   // ใบแอดมินเขียน "Mega Dream"
   "PKM M5 Abyss Eye", // ใบแอดมินเขียน "M5 Abyss Eye" · เดิม id "PKM Ghost" (เปลี่ยน 30 ต.ค. 2026)
   "PKM Ninja",
+  "PKM M7 Hadou Seeker", // ลงตู้ chukes01-03 · 3 ธ.ค. 2026
   // ── Solo Leveling ──
   "SLL UA 51",      // ใบแอดมินเขียน "Ua01"
   // ── Yu-Gi-Oh ──

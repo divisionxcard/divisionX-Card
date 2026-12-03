@@ -57,6 +57,7 @@ PACKS_PER_BOX = {
     "YGH UT01": 15, "TF Overdrive 01": 15, "MLP SEA02": 30, "MLP BP-01": 20,
     "MLBB HOD - 02": 20,
     "NRT Jin - 2": 10,
+    "PKM M7 Hadou Seeker": 30,   # 3 ธ.ค. 2026 · ซองขยายมาตรฐาน 30 ซอง/กล่อง (แบบ M4/M5)
 }
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -94,6 +95,10 @@ def map_goods_to_sku(goods_name: str) -> str | None:
     m = re.search(r'hand\s*of\s*destiny\s*[-–]?\s*(\d+)', lower)
     if m:
         return f"MLBB HOD - {m.group(1).zfill(2)}"
+    # Pokemon M7 Hadou Seeker (3 ธ.ค. 2026) — ตอนนี้อยู่แค่ตู้ chukes ใส่ไว้เผื่อมาลง WW
+    # ⚠ ไฟล์นี้ทิ้งรายการขายทั้งแถวถ้า map ไม่ติด · ห้ามจับ "m7" ลอย ๆ (MLBB) · \b กัน "shadow"
+    if re.search(r'\bhadou?\b', lower) or re.search(r'\bpokemon\s*m\s*-?\s*7\b', lower):
+        return "PKM M7 Hadou Seeker"
     # Fallback: direct map สำหรับ Naruto/Pokemon/SOLO (ชื่อไม่เป็น pattern)
     # check series2 ก่อน series1 กัน prefix collision
     for sub, sku in (

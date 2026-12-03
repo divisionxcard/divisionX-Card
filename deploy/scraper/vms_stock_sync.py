@@ -132,6 +132,11 @@ def map_product_to_sku(product_name: str) -> str | None:
     m = re.search(r'hand\s*of\s*destiny\s*[-–]?\s*(\d+)', name)
     if m:
         return f"MLBB HOD - {m.group(1).zfill(2)}"
+    # Pokemon M7 Hadou Seeker — ลงตู้ chukes01-03 (3 ธ.ค. 2026 · ชื่อจริง "POKEMON M7 Hadou Seeker")
+    # ⚠ ห้ามจับ "m7" ลอย ๆ — MLBB ก็มีสินค้าชื่อ M7 ได้ · \b กันคำว่า "shadow"
+    #    "pokemon m7" ต้องตามด้วยขอบคำ กันชุดย่อยแบบ M7a ถูกกลืน (แบบ M2a)
+    if re.search(r'\bhadou?\b', name) or re.search(r'\bpokemon\s*m\s*-?\s*7\b', name):
+        return "PKM M7 Hadou Seeker"
     # Fallback: direct map สำหรับ Naruto/Pokemon/SOLO (ชื่อไม่เป็น pattern prefix+number)
     # key = substring lowercase · check series2 ก่อน series1 กัน prefix collision
     for key, sku in (

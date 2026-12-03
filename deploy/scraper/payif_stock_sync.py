@@ -59,6 +59,11 @@ def map_name_to_sku(name: str) -> str | None:
     m = re.search(r'hand\s*of\s*destiny\s*[-–]?\s*(\d+)', lower)
     if m:
         return f"MLBB HOD - {m.group(1).zfill(2)}"
+    # Pokemon M7 Hadou Seeker (3 ธ.ค. 2026) — ตอนนี้อยู่แค่ตู้ chukes ใส่ไว้เผื่อมาลง pf
+    # payif ตั้งชื่อแบบ "Pokemon M5 Abyss Eye" · ต้องอยู่ก่อน substring map ข้างล่าง
+    # ⚠ ห้ามจับ "m7" ลอย ๆ — MLBB ก็มีสินค้าชื่อ M7 ได้ · \b กันคำว่า "shadow"
+    if re.search(r'\bhadou?\b', lower) or re.search(r'\bpokemon\s*m\s*-?\s*7\b', lower):
+        return "PKM M7 Hadou Seeker"
     # Naruto Series — รับได้ทั้งชื่อเดิมหลังบ้าน payif ('Naturo Serie 1' — สะกดผิดด้วย)
     # และชื่อ canonical ('Naruto Series - 01') เผื่อวันหน้าแก้ชื่อในหลังบ้านให้ตรง contract
     m = re.search(r'series?\s*[-–]?\s*(\d+)', lower)
