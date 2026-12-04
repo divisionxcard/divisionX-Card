@@ -590,6 +590,21 @@ no_ev = d.on_sale_days([stock("v1", "OP 18", slot="035")], [], [], N, NOW4, slot
                        sku_first={"OP 18": N[6]})
 check("OP 18 ลงตู้ก่อนมี SKU (เหตุการณ์ไม่ผูก SKU) → นับตั้งแต่วันแรกที่ขายได้", sorted(no_ev), N[6:])
 
+# รายงานขายไม่ออกใช้ตัวตัดเดียวกัน — เดิม OP 18 ที่ wwv01 ขึ้น "ขายช้า มีของ 30 วัน ตั้งแต่ก่อน มิ.ย."
+NOV1, NOV30 = date(2026, 11, 1), date(2026, 11, 30)
+late18 = d.unsold_core([stock("w5", "OP 18")], [], [], [ev("w5", "OP 18", "refill", date(2026, 11, 23), qb=0, qa=12)],
+                       {"w5": "2026-06-14"}, NOV1, NOV30, 0, date(2026, 12, 1), now=NOW,
+                       machine_start={"w5": datetime(2026, 6, 13, tzinfo=TH)},
+                       sku_first={"OP 18": date(2026, 11, 22)})
+check("ขายไม่ออก: ของที่ลงตู้ก่อนมี SKU → นับวันมีของจากวันแรกที่มีหลักฐาน (22–30 พ.ย. = 9 วัน · short)",
+      (late18[0]["status"], late18[0]["days_with_stock"], late18[0]["in_machine_since"].startswith("ราว 2026-11-22")),
+      ("short", 9, True))
+old18 = d.unsold_core([stock("w5", "OP 08")], [], [], [], {"w5": "2026-06-14"}, NOV1, NOV30, 0, date(2026, 12, 1),
+                      now=NOW, machine_start={"w5": datetime(2026, 4, 2, tzinfo=TH)},
+                      sku_first={"OP 08": date(2026, 4, 3)})
+check("ขายไม่ออก: ของเก่าที่ขายมาตั้งแต่ก่อนเก็บประวัติช่อง → ป้ายเดิม 'ก่อนเริ่มเก็บประวัติช่อง'",
+      (old18[0]["status"], old18[0]["in_machine_since"].startswith("ก่อน 2026-06-14")), ("unsold", True))
+
 g = d.tally(M7_SALES, lambda r: d._th_dt(r["sold_at"]).date(), bctx)
 drows = d.breakdown_rows("day", g, bctx, D1, D4, 120, basis={"counted": [D3], "on_sale": {D3, D4}, "groups": {}})
 check("รายวัน: วันที่ไม่มีของติดป้าย on_sale=False", [x.get("on_sale", True) for x in drows], [False, False, True, True])

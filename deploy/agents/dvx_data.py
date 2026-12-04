@@ -525,6 +525,27 @@ def _first_sale_day(column, value):
     return _FIRST_SALE_DAY[k]
 
 
+def sku_first_days(skus, events):
+    """{SKU: วันแรกที่มีหลักฐานว่ามีสินค้านี้} = ขายได้ครั้งแรก (ตู้ไหนก็ได้) หรือเหตุการณ์ช่องแรกที่ผูก SKU แล้ว
+
+    ใช้ตัดไทม์ไลน์ช่อง — ของที่ลงตู้ก่อนมีแถว SKU เหตุการณ์ช่องช่วงนั้นได้ sku_id ว่าง ไทม์ไลน์เลยเดาว่า
+    อยู่มาตั้งแต่ตู้เปิด (OP 18 ที่ chukes · พ.ย. 2026) · ยิงหาวันขายแรกพร้อมกันหลายตัว ครั้งแรกของโปรเซสไม่ช้า
+    """
+    import concurrent.futures
+    skus = sorted(set(skus) - {None})
+    want, out = set(skus), {}
+    for e in events:
+        if e.get("sku_id") in want:
+            t = _th_dt(e["synced_at"]).date()
+            out[e["sku_id"]] = min(t, out.get(e["sku_id"], t))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        sold = dict(zip(skus, pool.map(lambda s: _first_sale_day("sku_id", s), skus)))
+    for sku, day in sold.items():
+        if day and (sku not in out or day < out[sku]):
+            out[sku] = day
+    return out
+
+
 def _on_sale(sku_ids, mids, ctx, rows, d1, d2, now=None):
     """วันใน [d1, d2] ที่สินค้าที่กรองมีของให้ขายในตู้ที่ถาม · None = ไม่ได้กรองสินค้า (ทั้งร้านมีของทุกวัน)
 
@@ -555,15 +576,7 @@ def _on_sale(sku_ids, mids, ctx, rows, d1, d2, now=None):
         retired = ((m.get("config") or {}).get("branch") or {}).get("retired_at")
         if m.get("status") != "active" and retired:
             end[mid] = parse_date(str(retired)[:10])     # ตู้ปิดแล้วยังมีแถวสต็อกค้าง (wwv05)
-    # วันแรกที่มีหลักฐานว่ามีสินค้านี้ (ขายได้ที่ไหนก็ได้ / เหตุการณ์ช่องที่ผูก SKU แล้ว)
-    sku_first = {}
-    for e in events:
-        t = _th_dt(e["synced_at"]).date()
-        sku_first[e["sku_id"]] = min(t, sku_first.get(e["sku_id"], t))
-    for sku in sorted({s["sku_id"] for s in stock} | set(sku_first)):
-        sold = _first_sale_day("sku_id", sku)
-        if sold and (sku not in sku_first or sold < sku_first[sku]):
-            sku_first[sku] = sold
+    sku_first = sku_first_days({s["sku_id"] for s in stock}, events)
     ppb = {s: (meta or {}).get("packs_per_box") for s, meta in ctx["sku_meta"].items()}
     slot_grain = {mid for mid in in_play if ctx["brand"].get(mid, "vms") == "vms"}
     last = min(d2, now.date())
@@ -1325,7 +1338,7 @@ def per_day_basis(d1, d2, today, on_sale=None):
 
 
 def unsold_core(stock_rows, period_sales, history_sales, events, track_start, d1, d2, max_packs,
-                today, now=None, ppb=None, slot_grain=frozenset(), machine_start=None):
+                today, now=None, ppb=None, slot_grain=frozenset(), machine_start=None, sku_first=None):
     """สินค้าที่ขายได้ <= max_packs ซองในช่วง [d1, d2] พร้อมจำนวนวันที่มีของให้ขายจริง (ฟังก์ชันล้วน — ทดสอบได้)
 
     stock_rows     แถว machine_stock ตอนนี้ (ช่องละแถว)
@@ -1334,6 +1347,9 @@ def unsold_core(stock_rows, period_sales, history_sales, events, track_start, d1
     track_start    {ตู้: วันแรกที่มีประวัติช่อง}
     slot_grain     ตู้ที่เก็บเหตุการณ์รายช่อง (VMS) — ตู้อื่นรวมทั้ง SKU
     machine_start  {ตู้: เวลาที่ตู้เริ่มขาย} — ก่อนหน้านั้นไม่นับว่ามีของ
+    sku_first      {SKU: วันแรกที่มีหลักฐานว่ามีสินค้านี้} (sku_first_days) — ก่อนหน้านั้นไม่นับว่ามีของ
+                   ⚠️ ของที่ลงตู้ก่อนมีแถว SKU เหตุการณ์ช่องได้ sku_id ว่าง ช่องที่มีแต่แถวสต็อกเลยถูกเดาว่า
+                      อยู่มาตั้งแต่ตู้เปิด → ของใหม่กลายเป็น "ขายไม่ออก" ทั้งที่เพิ่งลงตู้ (4 ธ.ค. 2026)
 
     นับ "วันที่มีของให้ขาย" จากภาพตอนเที่ยงของแต่ละวัน: สินค้าอยู่ในช่องไหนสักช่องที่ไม่ว่าง
     · unsold = ช่วงที่ถามขายได้ไม่เกินเกณฑ์ และมีของให้ขายอย่างน้อย 14 วัน (มองย้อนอย่างน้อย 14 วันเสมอ —
@@ -1368,7 +1384,10 @@ def unsold_core(stock_rows, period_sales, history_sales, events, track_start, d1
         if sold[(mid, sku)] > max_packs:
             continue
         times = sale_times.get((mid, sku), [])
-        floor = (machine_start or {}).get(mid, _FAR_PAST)
+        m_floor = (machine_start or {}).get(mid, _FAR_PAST)
+        first = (sku_first or {}).get(sku)
+        s_floor = datetime(first.year, first.month, first.day, tzinfo=TH) if first else _FAR_PAST
+        floor = max(m_floor, s_floor)
         lines = [_key_timeline(ev.get(k, []), cur.get(k), key_sales.get(k, []), floor) for k in ks]
         present = [(day, any(_inside(noon(day), p) for p, _ in lines)) for day in days]
         on_sale = {day for day in days
@@ -1398,6 +1417,8 @@ def unsold_core(stock_rows, period_sales, history_sales, events, track_start, d1
         ts = track_start.get(mid)
         if last_span[0] > floor:
             since = str(last_span[0].date())
+        elif s_floor > m_floor and (not ts or str(s_floor.date()) >= ts):
+            since = f"ราว {s_floor.date()} (ไม่มีบันทึกลงช่อง — นับจากวันแรกที่มีหลักฐานว่ามีสินค้านี้)"
         elif floor > _FAR_PAST and (not ts or str(floor.date()) >= ts):
             since = f"ตั้งแต่ตู้เริ่มขาย {floor.date()}"
         else:
@@ -1505,9 +1526,12 @@ def query_unsold(machine=None, days=30, from_date=None, to_date=None, include_to
     cand = sorted({sku for _, sku in keep})
     history = (sb_get(f"sales?select=machine_id,sku_id,sold_at,quantity_sold,unit,slot_number,product_name_raw"
                       f"&machine_id=in.{ids}&sku_id=in.{_quote_in(cand)}&order=id") if cand else [])
+    # ของที่ลงตู้ก่อนมีแถว SKU ไม่ให้ถูกเดาว่าอยู่มาตั้งแต่ตู้เปิด — ตัดที่วันแรกที่มีหลักฐาน (ตัดได้อย่างเดียว
+    # รอบสองจึงได้รายการเท่าเดิมหรือน้อยลง ไม่มีตัวใหม่โผล่)
+    sku_first = sku_first_days(cand, events) if cand else {}
     # รอบสองต้องเห็นเหตุการณ์ช่องชุดเดียวกับรอบแรก (เดิมกรองทิ้ง → ของที่ลงตู้หลังช่วงที่ถามกลับมาเป็น "ขายไม่ออกทั้งเดือน")
     items = [i for i in unsold_core(stock, period_sales, history, events, track, d1, end, max_packs,
-                                    today, ppb=ppb, slot_grain=slot_grain, machine_start=start)
+                                    today, ppb=ppb, slot_grain=slot_grain, machine_start=start, sku_first=sku_first)
              if (i["machine_id"], i["sku_id"]) in keep]
     wide = len(mids) > 2
     cap = UNSOLD_ITEM_CAP_ALL if wide else UNSOLD_ITEM_CAP
