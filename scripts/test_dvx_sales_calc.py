@@ -474,7 +474,7 @@ try:
     check("ทั้งเส้น: ของที่ลงตู้ 25 ส.ค. ไม่อยู่ในรายการขายไม่ออกเดือน ก.ค.", "LATE 01" in listed, False)
     check("ทั้งเส้น: ของที่อยู่ทั้งเดือน ก.ค. ยังเป็น unsold", listed.get("OLD 01"), "unsold")
     try:
-        d.query_unsold(machine="v1", from_date="2026-12-01", to_date="2026-12-05")
+        d.query_unsold(machine="v1", from_date="2099-12-01", to_date="2099-12-05")   # เดิม 2026-12-01 — ผ่านวันนั้นมาแล้วเทสต์ล้ม
         check("from_date อนาคต → ฟ้อง", "ไม่ฟ้อง", "ฟ้อง")
     except d.DvxError:
         check("from_date อนาคต → ฟ้อง", "ฟ้อง", "ฟ้อง")
@@ -549,6 +549,59 @@ check("ไม่มีประวัติ → ใช้ค่าในตา�
 check("ไม่มีทุน → บอกว่าไม่นับในกำไร", (crow["CC 01"]["cost_per_pack"], crow["CC 01"]["note"] is not None), (None, True))
 old_row = d.cost_rows(SKUS, costs, ["AA 01"], D_OLD)[0]
 check("ก่อน 1 ส.ค. = ทุนเดิม", (old_row["cost_per_pack"], old_row["effective_from"].startswith("ทุนเดิม")), (100.0, True))
+
+# ── 13. เฉลี่ยต่อวันเฉพาะวันที่มีของขาย (เจ้าของสั่ง 4 ธ.ค. 2026 — เคส M7 Hadou Seeker) ──
+D1, D2, D3, D4 = (date(2026, 12, i) for i in (1, 2, 3, 4))
+NOW4 = datetime(2026, 12, 4, 11, 30, tzinfo=TH)
+cnt, nts = d.per_day_basis(D1, D4, D4, {D3, D4})
+check("M7: ลงตู้ 3 ธ.ค. ถาม 1–4 ธ.ค. วันนี้ 4 ธ.ค. → หารด้วย 1 วัน (3 ธ.ค.)", cnt, [D3])
+check("M7: หมายเหตุบอกวันที่ไม่มีของ + ไม่นับวันนี้",
+      (any("1–2 ธ.ค." in x for x in nts), any("ไม่นับวันนี้" in x for x in nts)), (True, True))
+check("ไม่กรองสินค้า → ทุกวันที่ครบวัน (ตัดแค่วันนี้)", d.per_day_basis(D1, D4, D4)[0], [D1, D2, D3])
+check("ช่วงที่จบแล้ว ไม่กรองสินค้า → ทุกวัน ไม่มีหมายเหตุ", d.per_day_basis(D1, D3, D4), ([D1, D2, D3], []))
+check("ถามวันนี้วันเดียว → ยังไม่มีวันให้หาร", d.per_day_basis(D4, D4, D4)[0], [])
+check("ช่วงข้ามเดือนเขียนวันถูก", d._day_spans_th([date(2026, 11, 30), D1, D3]), "30 พ.ย. – 1 ธ.ค. · 3 ธ.ค.")
+
+# ไทม์ไลน์จริงของ M7 ที่ chukes01: ตั้งช่องจำนวน 0 ตอนซิงค์ 00:10 วันที่ 3 แล้วเติม 06:28
+M7_EV = [dict(ev("v1", "M7", "swap_in", D3, qb=0, qa=0, slot="044"), synced_at="2026-12-02T17:10:59+00:00", id=1),
+         dict(ev("v1", "M7", "refill", D3, qb=0, qa=12, slot="044"), synced_at="2026-12-02T23:28:45+00:00",
+              prev_synced_at="2026-12-02T17:10:59+00:00", id=2)]
+M7_SALES = [{"machine_id": "v1", "sku_id": "M7", "quantity_sold": 1, "unit": "pack", "slot_number": "044",
+             "sold_at": utc(D3, 12)}]
+osd = d.on_sale_days([stock("v1", "M7", remain=10, slot="044")], M7_EV, M7_SALES, [D1, D2, D3, D4], NOW4,
+                     slot_grain={"v1"})
+check("M7: มีของ 3–4 ธ.ค. (ช่องตั้งไว้ว่างตอน 00:10 ไม่นับวันที่ 2)", sorted(osd), [D3, D4])
+late = [{"machine_id": "w5", "sku_id": "LT 01", "quantity_sold": 1, "unit": "pack", "sold_at": utc(D2, 20)}]
+check("ลงตู้แล้วขายได้ก่อนรอบซิงค์เห็นของ → วันที่ขายได้นับว่ามีของ",
+      sorted(d.on_sale_days([stock("w5", "LT 01")], [ev("w5", "LT 01", "swap_in", D3)], late, [D1, D2, D3], NOW4)),
+      [D2, D3])
+N = [date(2026, 11, i) for i in range(1, 13)]
+gap = d.on_sale_days([stock("w5", "GP 01")],
+                     [ev("w5", "GP 01", "swap_in", N[0], eid=1), ev("w5", "GP 01", "refill", N[9], qb=0, qa=12, eid=2)],
+                     [{"machine_id": "w5", "sku_id": "GP 01", "quantity_sold": 12, "unit": "pack", "sold_at": utc(N[4], 15)}],
+                     N, NOW4)
+check("ขายหมด 5 พ.ย. เติม 10 พ.ย. → 6–9 พ.ย. ไม่มีของ", sorted(gap), N[:5] + N[9:])
+ret = d.on_sale_days([stock("w5", "RT 01")], [], [], [D1, D2, D3], NOW4, machine_end={"w5": D1})
+check("ตู้ปิดแล้วแต่แถวสต็อกค้าง → หลังวันปิดไม่นับว่ามีของ", sorted(ret), [D1])
+opn = d.on_sale_days([stock("w5", "OP 01")], [], [], [D1, D2, D3], NOW4, machine_start={"w5": D2})
+check("ตู้เริ่มขาย 2 ธ.ค. → ก่อนนั้นไม่นับว่ามีของ", sorted(opn), [D2, D3])
+# เหตุการณ์ช่องตอนยังไม่มีแถว SKU ได้ sku_id ว่าง → ช่องที่มีแต่แถวสต็อก ไทม์ไลน์เดาว่าอยู่มาตั้งแต่ตู้เปิด
+no_ev = d.on_sale_days([stock("v1", "OP 18", slot="035")], [], [], N, NOW4, slot_grain={"v1"},
+                       sku_first={"OP 18": N[6]})
+check("OP 18 ลงตู้ก่อนมี SKU (เหตุการณ์ไม่ผูก SKU) → นับตั้งแต่วันแรกที่ขายได้", sorted(no_ev), N[6:])
+
+g = d.tally(M7_SALES, lambda r: d._th_dt(r["sold_at"]).date(), bctx)
+drows = d.breakdown_rows("day", g, bctx, D1, D4, 120, basis={"counted": [D3], "on_sale": {D3, D4}, "groups": {}})
+check("รายวัน: วันที่ไม่มีของติดป้าย on_sale=False", [x.get("on_sale", True) for x in drows], [False, False, True, True])
+wk_rows = [{"machine_id": "m1", "sku_id": "AA 01", "quantity_sold": 1, "grand_total": 100, "sold_at": utc(x)}
+           for x in (date(2026, 11, 22), date(2026, 11, 29))]                       # อาทิตย์ 2 วัน
+g = d.tally(wk_rows, lambda r: d._th_dt(r["sold_at"]).weekday(), bctx)
+wkb = d.breakdown_rows("weekday", g, bctx, date(2026, 11, 16), date(2026, 11, 29), 200,
+                       basis={"counted": [date(2026, 11, 22), date(2026, 11, 29)], "on_sale": None, "groups": g})
+sun = [x for x in wkb if x["weekday"] == "อาทิตย์"][0]
+mon = [x for x in wkb if x["weekday"] == "จันทร์"][0]
+check("วันในสัปดาห์: หารด้วยวันที่มีของ (อาทิตย์ 2 วัน · จันทร์ไม่มีของ = null)",
+      (sun["revenue_per_day"], sun["days_counted"], mon["revenue_per_day"]), (100, 2, None))
 
 print("\n" + ("✅ ผ่านทั้งหมด" if not fails else f"❌ ไม่ผ่าน {fails} ข้อ"))
 sys.exit(1 if fails else 0)

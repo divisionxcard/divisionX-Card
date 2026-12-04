@@ -500,7 +500,7 @@ def profit_block(b, sku_meta=None):
 
 def _fetch_sales(d1, d2, mids=None, skus=None):
     q = ("sales?select=machine_id,sku_id,quantity_sold,unit,grand_total,sold_at,transaction_id,"
-         f"product_name_raw&sold_at=gte.{utc_bound(d1)}&sold_at=lt.{utc_bound(d2, end=True)}")
+         f"product_name_raw,slot_number&sold_at=gte.{utc_bound(d1)}&sold_at=lt.{utc_bound(d2, end=True)}")
     if mids:
         q += "&machine_id=in." + _quote_in(mids)
     if skus:
@@ -509,6 +509,79 @@ def _fetch_sales(d1, d2, mids=None, skus=None):
     for r in rows:
         r["_unit"] = "box" if _is_box(r.get("product_name_raw")) else "pack"
     return rows
+
+
+ON_SALE_LOOKBACK_DAYS = 30      # ยอดขายก่อนช่วงที่ถาม ใช้เป็นหลักฐานว่าช่องหมดเพราะขาย (ช่องว่างค้างข้ามมาในช่วง)
+_FIRST_SALE_DAY = {}            # วันแรกที่ตู้/สินค้ามียอดขาย — ไม่เปลี่ยน เก็บไว้ทั้งโปรเซส (MCP server รันค้าง)
+
+
+def _first_sale_day(column, value):
+    k = (column, value)
+    if k not in _FIRST_SALE_DAY:
+        r = sb_get(f"sales?select=sold_at&{column}=eq.{urllib.parse.quote(value)}&order=sold_at.asc&limit=1")
+        if not r:
+            return None             # ยังไม่เคยขาย — ไม่จำ รอบหน้าถามใหม่
+        _FIRST_SALE_DAY[k] = _th_dt(r[0]["sold_at"]).date()
+    return _FIRST_SALE_DAY[k]
+
+
+def _on_sale(sku_ids, mids, ctx, rows, d1, d2, now=None):
+    """วันใน [d1, d2] ที่สินค้าที่กรองมีของให้ขายในตู้ที่ถาม · None = ไม่ได้กรองสินค้า (ทั้งร้านมีของทุกวัน)
+
+    rows = แถวขายในช่วง (ทุกหน่วย) — ใช้ทั้งเป็นหลักฐานช่องหมด และนับวันที่ขายได้ว่ามีของ
+    """
+    if not sku_ids:
+        return None
+    now = now or datetime.now(TH)
+    f = "&sku_id=in." + _quote_in(sku_ids) + ("&machine_id=in." + _quote_in(mids) if mids else "")
+    stock = sb_get("machine_stock?select=machine_id,slot_number,product_name,sku_id,remain,max_capacity,"
+                   "empty_since&is_occupied=eq.true" + f + "&order=id")
+    events = sb_get("slot_refill_events?select=id,machine_id,slot_number,sku_id,is_box,change_type,"
+                    "qty_before,qty_after,synced_at,prev_synced_at" + f + "&order=id")
+    if not stock and not events:
+        # ไม่มีข้อมูลช่องเลย (ของเลิกขายก่อนเริ่มเก็บประวัติช่อง) — มียอด = ไม่รู้ว่ามีของวันไหน ใช้ทุกวันแบบเดิม
+        # · ไม่มียอดด้วย = ไม่ได้วางขายในตู้ที่ถาม
+        return None if rows else set()
+    before = sb_get("sales?select=machine_id,sku_id,quantity_sold,unit,sold_at,slot_number,product_name_raw"
+                    f"&sold_at=gte.{utc_bound(d1 - timedelta(days=ON_SALE_LOOKBACK_DAYS))}"
+                    f"&sold_at=lt.{utc_bound(d1)}" + f + "&order=id")
+    in_play = {s["machine_id"] for s in stock} | {e["machine_id"] for e in events}
+    start, end = {}, {}
+    for mid in sorted(in_play):
+        first = _first_sale_day("machine_id", mid)
+        if first:
+            start[mid] = first
+        m = ctx["by_id"].get(mid) or {}
+        retired = ((m.get("config") or {}).get("branch") or {}).get("retired_at")
+        if m.get("status") != "active" and retired:
+            end[mid] = parse_date(str(retired)[:10])     # ตู้ปิดแล้วยังมีแถวสต็อกค้าง (wwv05)
+    # วันแรกที่มีหลักฐานว่ามีสินค้านี้ (ขายได้ที่ไหนก็ได้ / เหตุการณ์ช่องที่ผูก SKU แล้ว)
+    sku_first = {}
+    for e in events:
+        t = _th_dt(e["synced_at"]).date()
+        sku_first[e["sku_id"]] = min(t, sku_first.get(e["sku_id"], t))
+    for sku in sorted({s["sku_id"] for s in stock} | set(sku_first)):
+        sold = _first_sale_day("sku_id", sku)
+        if sold and (sku not in sku_first or sold < sku_first[sku]):
+            sku_first[sku] = sold
+    ppb = {s: (meta or {}).get("packs_per_box") for s, meta in ctx["sku_meta"].items()}
+    slot_grain = {mid for mid in in_play if ctx["brand"].get(mid, "vms") == "vms"}
+    last = min(d2, now.date())
+    days = [d1 + timedelta(days=i) for i in range((last - d1).days + 1)] if last >= d1 else []
+    return on_sale_days(stock, events, before + list(rows), days, now, ppb, slot_grain, start, end, sku_first)
+
+
+def _per_day_info(counted, notes, n_days, filtered):
+    """หมายเหตุของ revenue_per_day ให้ Hermes อ่านออกว่าหารด้วยกี่วัน เพราะอะไร"""
+    if not counted:
+        return {"days_counted": 0, "note": "ยังไม่มีวันที่ครบวัน" + ("และมีของในตู้" if filtered else "")
+                + "ในช่วงนี้ — ยังคิดเฉลี่ยต่อวันไม่ได้ (revenue_per_day = null) · " + " · ".join(notes)}
+    what = "ยอดของวันที่ครบวัน" + ("และมีของในตู้" if filtered else "")
+    out = {"days_counted": len(counted), "of_days_in_range": n_days,
+           "note": f"เฉลี่ยต่อวัน = {what} ÷ {len(counted)} วัน" + ("".join(f" · {x}" for x in notes))}
+    if filtered:
+        out["how"] = "มีของ = เห็นสินค้าในช่องที่ไม่ว่างจากรอบซิงค์สต็อก (ภาพตอนเที่ยง) หรือวันนั้นขายได้"
+    return out
 
 
 def _fetch_claims(d1, d2, mids=None, skus=None):
@@ -607,8 +680,12 @@ def _group_key(group_by, ctx):
     raise DvxError("group_by ต้องเป็น machine, branch, sku, franchise, day, weekday หรือ hour")
 
 
-def breakdown_rows(group_by, groups, ctx, d1, d2, total_rev, top=10):
-    """กลุ่ม → แถวผลลัพธ์ เรียงตามแบบของแต่ละมุมมอง (ฟังก์ชันล้วน)"""
+def breakdown_rows(group_by, groups, ctx, d1, d2, total_rev, top=10, basis=None):
+    """กลุ่ม → แถวผลลัพธ์ เรียงตามแบบของแต่ละมุมมอง (ฟังก์ชันล้วน)
+
+    basis = {"counted": [วันที่ใช้หารเฉลี่ย], "groups": กลุ่มจากแถวขายของวันเหล่านั้น, "on_sale": set | None}
+            (per_day_basis) — ไม่ส่ง = หารด้วยทุกวันในช่วงแบบเดิม
+    """
     n_days = (d2 - d1).days + 1
     rows = []
     if group_by == "machine":
@@ -647,27 +724,40 @@ def breakdown_rows(group_by, groups, ctx, d1, d2, total_rev, top=10):
                          **_money(groups[code], ctx, total_rev)})
     elif group_by == "day":
         # ใส่ครบทุกวันแม้ไม่มียอด — วันที่เป็น 0 คือข้อมูลสำคัญ (ตู้เสีย/ห้างปิด/ยังไม่ซิงค์)
+        on_sale = (basis or {}).get("on_sale")
         day = d1
         while day <= d2:
             b = groups.get(day) or _bucket()
-            rows.append({"date": str(day), "date_th": thai_date(day), "weekday": DOW_TH[day.weekday()],
-                         **_money(b, ctx, total_rev)})
+            row = {"date": str(day), "date_th": thai_date(day), "weekday": DOW_TH[day.weekday()],
+                   **_money(b, ctx, total_rev)}
+            if on_sale is not None and day not in on_sale:
+                row["on_sale"] = False        # ยอด 0 เพราะไม่มีของในตู้ (ยังไม่ลงตู้ / ช่องว่าง) ไม่ใช่ขายไม่ได้
+            rows.append(row)
             day += timedelta(days=1)
     elif group_by == "weekday":
         count = collections.Counter((d1 + timedelta(days=i)).weekday() for i in range(n_days))
+        if basis is not None:
+            per_day = collections.Counter(d.weekday() for d in basis["counted"])
         for wd in range(7):
             if not count[wd]:
                 continue
             b = groups.get(wd) or _bucket()
-            rows.append({"weekday": DOW_TH[wd], "days_in_range": count[wd],
-                         **_money(b, ctx, total_rev),
-                         "revenue_per_day": round(b["revenue"] / count[wd])})
+            row = {"weekday": DOW_TH[wd], "days_in_range": count[wd], **_money(b, ctx, total_rev)}
+            if basis is None:
+                row["revenue_per_day"] = round(b["revenue"] / count[wd])
+            else:
+                bb = basis["groups"].get(wd) or _bucket()
+                row["days_counted"] = per_day[wd]
+                row["revenue_per_day"] = round(bb["revenue"] / per_day[wd]) if per_day[wd] else None
+            rows.append(row)
     else:  # hour
         # ชั่วโมงห้างเปิด (10–22) ใส่ครบแม้ยอด 0 — ชั่วโมงที่ไม่มีแถว = ขายไม่ได้ ไม่ใช่ข้อมูลหาย
+        n = n_days if basis is None else len(basis["counted"])
         for h in sorted(set(groups) | set(range(10, 23))):
             b = groups.get(h) or _bucket()
+            bb = b if basis is None else (basis["groups"].get(h) or _bucket())
             rows.append({"hour": f"{h:02d}:00–{h:02d}:59", **_money(b, ctx, total_rev),
-                         "revenue_per_day": round(b["revenue"] / n_days)})
+                         "revenue_per_day": round(bb["revenue"] / n) if n else None})
     return rows
 
 
@@ -699,14 +789,22 @@ def query_sales(days=1, date=None, from_date=None, to_date=None,
     mids = resolve_machines(machine, ctx["machines"], d1) if machine else []
     sku_ids = resolve_skus(sku, ctx["skus"]) if sku else []
 
-    rows = _fetch_sales(d1, d2, mids, sku_ids)
-    if unit:
-        rows = [r for r in rows if r["_unit"] == unit]
+    all_rows = _fetch_sales(d1, d2, mids, sku_ids)
+    rows = [r for r in all_rows if r["_unit"] == unit] if unit else all_rows
     # เคลมไม่มีกล่อง/ซอง — กรองหน่วยแล้วไม่หักเคลม (ไม่รู้ว่าเคลมของหน่วยไหน)
     claims = _fetch_claims(d1, d2, mids, sku_ids) if with_profit and not unit else []
 
     total, groups = grouped(rows, group_by, ctx, claims)
     n_days = (d2 - d1).days + 1
+
+    # เฉลี่ยต่อวัน: เฉพาะวันที่ครบวัน + (ถามสินค้าเจาะจง) วันที่มีของในตู้
+    on_sale = _on_sale(sku_ids, mids, ctx, all_rows, d1, d2)
+    counted, basis_notes = per_day_basis(d1, d2, th_today(), on_sale)
+    cset = set(counted)
+    basis_rows = [r for r in rows if _th_dt(r["sold_at"]).date() in cset]
+    basis_rev = sum(float(r.get("grand_total") or 0) for r in basis_rows)
+    basis = {"counted": counted, "on_sale": on_sale,
+             "groups": grouped(basis_rows, group_by, ctx)[1] if group_by in ("weekday", "hour") else {}}
 
     by_unit = {}
     for u in ("pack", "box"):
@@ -725,13 +823,14 @@ def query_sales(days=1, date=None, from_date=None, to_date=None,
         "sku_filter": sku_ids or "ทุกสินค้า",
         "revenue": round(total["revenue"]), "packs": total["packs"],
         "transactions": len(total["bills"]),
-        "revenue_per_day": round(total["revenue"] / n_days) if n_days else 0,
+        "revenue_per_day": round(basis_rev / len(counted)) if counted else None,
+        "per_day_basis": _per_day_info(counted, basis_notes, n_days, on_sale is not None),
         "avg_price_per_pack": round(total["revenue"] / total["packs"]) if total["packs"] else None,
         "avg_per_transaction": round(total["revenue"] / len(total["bills"])) if total["bills"] else None,
         "unit_filter": unit or "ทั้งหมด",
         "by_unit": by_unit,
         "group_by": group_by,
-        "breakdown": breakdown_rows(group_by, groups, ctx, d1, d2, total["revenue"], top),
+        "breakdown": breakdown_rows(group_by, groups, ctx, d1, d2, total["revenue"], top, basis),
         # ยอดรวมของคำถามให้ใช้ตัวเลขด้านบน — แถวถูกตัดเหลือ top และปัดเศษทีละแถว บวกกันไม่เท่ายอดรวม
         "breakdown_note": ((f"แสดง {min(top, len(groups))} จาก {len(groups)} สินค้า · " if group_by == "sku" else "")
                            + "ยอดรวม/กำไรรวมให้ใช้ revenue / profit ด้านบน อย่าบวกจากแถว (แต่ละแถวปัดเศษแยกกัน)"),
@@ -868,19 +967,28 @@ def query_compare(from_date=None, to_date=None, days=7, include_today=False, vs=
     def period(a, b):
         rows, claims = _fetch_sales(a, b, mids, sku_ids), _fetch_claims(a, b, mids, sku_ids)
         total, groups = grouped(rows, group_by, ctx, claims)
-        return total, groups, tally(rows, sku_key, ctx, claims, sku_claim)
+        return total, groups, tally(rows, sku_key, ctx, claims, sku_claim), rows
 
-    cur, cur_g, cur_s = period(d1, d2)
-    prev, prev_g, prev_s = period(p1, p2)
+    cur, cur_g, cur_s, cur_rows = period(d1, d2)
+    prev, prev_g, prev_s, prev_rows = period(p1, p2)
+    # เฉลี่ยต่อวันแบบเดียวกับ get_sales — สินค้าเพิ่งลงตู้กลางช่วง/ช่วงก่อนยังไม่มีของ ไม่ดึงค่าเฉลี่ยลง
+    on_sale = _on_sale(sku_ids, mids, ctx, cur_rows + prev_rows, min(d1, p1), max(d2, p2))
+    today = th_today()
 
-    def summary(b, a, z):
+    def summary(b, rows, a, z):
         n = (z - a).days + 1
-        return {"from": str(a), "to": str(z), "days": n, **_money(b, ctx),
-                "revenue_per_day": round(b["revenue"] / n)}
+        counted, notes = per_day_basis(a, z, today, on_sale)
+        cset = set(counted)
+        rev = sum(float(r.get("grand_total") or 0) for r in rows if _th_dt(r["sold_at"]).date() in cset)
+        out = {"from": str(a), "to": str(z), "days": n, **_money(b, ctx),
+               "revenue_per_day": round(rev / len(counted)) if counted else None}
+        if len(counted) != n:
+            out["per_day_basis"] = _per_day_info(counted, notes, n, on_sale is not None)
+        return out
 
-    now_s, before_s = summary(cur, d1, d2), summary(prev, p1, p2)
+    now_s, before_s = summary(cur, cur_rows, d1, d2), summary(prev, prev_rows, p1, p2)
     change = {k: (now_s[k] - before_s[k]) for k in ("revenue", "packs", "transactions", "net_profit")}
-    change.update({f"{k}_pct": pct_change(now_s[k], before_s[k])
+    change.update({f"{k}_pct": pct_change(now_s[k], before_s[k]) if now_s[k] is not None else None
                    for k in ("revenue", "packs", "transactions", "net_profit", "revenue_per_day")})
 
     names = {"machine": lambda k: ctx["mname"].get(k, k),
@@ -1099,28 +1207,19 @@ def _inside(t, spans):
     return any(a <= t < b for a, b in spans)
 
 
-def unsold_core(stock_rows, period_sales, history_sales, events, track_start, d1, d2, max_packs,
-                today, now=None, ppb=None, slot_grain=frozenset(), machine_start=None):
-    """สินค้าที่ขายได้ <= max_packs ซองในช่วง [d1, d2] พร้อมจำนวนวันที่มีของให้ขายจริง (ฟังก์ชันล้วน — ทดสอบได้)
+def _noon(day, now):
+    """ภาพตอนเที่ยงของวันนั้น (วันนี้ = ตอนนี้ ถ้ายังไม่ถึงเที่ยง) — ใช้ตัดสินว่าวันนั้น "มีของให้ขาย" ไหม"""
+    t = datetime(day.year, day.month, day.day, 12, tzinfo=TH)
+    return min(t, now) if day == now.date() else t
 
-    stock_rows     แถว machine_stock ตอนนี้ (ช่องละแถว)
-    period_sales   แถวขายในช่วงที่ถาม · history_sales แถวขายทุกช่วงของ SKU ที่เข้าข่าย (หาวันขายล่าสุด)
-    events         slot_refill_events ทุกแบบ (refill / swap_in / swap_out) ของ SKU ที่เข้าข่าย
-    track_start    {ตู้: วันแรกที่มีประวัติช่อง}
-    slot_grain     ตู้ที่เก็บเหตุการณ์รายช่อง (VMS) — ตู้อื่นรวมทั้ง SKU
-    machine_start  {ตู้: เวลาที่ตู้เริ่มขาย} — ก่อนหน้านั้นไม่นับว่ามีของ
 
-    นับ "วันที่มีของให้ขาย" จากภาพตอนเที่ยงของแต่ละวัน: สินค้าอยู่ในช่องไหนสักช่องที่ไม่ว่าง
-    · unsold = ช่วงที่ถามขายได้ไม่เกินเกณฑ์ และมีของให้ขายอย่างน้อย 14 วัน (มองย้อนอย่างน้อย 14 วันเสมอ —
-      ถามแค่ 7 วันก็ไม่เรียกของที่เพิ่งลงตู้ว่าขายไม่ออก) · short = มีของไม่ถึงเกณฑ์ · empty = อยู่ในตู้แต่ช่องว่างทั้งช่วง
-    · ไม่อยู่ในตู้เลยตลอดช่วง (ลงตู้หลังช่วงนั้น) = ไม่นับ — เดิมขึ้นเป็น "เพิ่งลงตู้" พร้อมจำนวนวันติดลบ
+def _slot_keys(stock_rows, events, history_sales, ppb=None, slot_grain=frozenset()):
+    """สต็อกตอนนี้ + เหตุการณ์ช่อง + ประวัติขาย → ข้อมูลรายคีย์ที่ _key_timeline ใช้ (ฟังก์ชันล้วน)
 
-    30 ต.ค. 2026 Hermes เอารายการยอดขายมาเทียบกับสต็อกเอง แล้วนับสินค้าที่ขายได้ 4 ตัวเป็น "ขายไม่ออก"
-    → ให้เครื่องมือเทียบให้เสร็จ และบอกเหตุที่ "ขายไม่ได้แต่ไม่ใช่ขายไม่ออก"
+    คีย์ = (ตู้, SKU, ซอง/กล่อง, ช่อง) — ช่องใส่เฉพาะตู้ใน slot_grain (VMS) · ตู้อื่นรวมทั้ง SKU
+    → (cur, ev, key_sales, keys_of) · keys_of[(ตู้, SKU)] = [คีย์ …] เรียงตายตัว
+    ใช้ร่วมกันระหว่าง "ขายไม่ออก" (unsold_core) กับ "เฉลี่ยต่อวันที่มีของขาย" (on_sale_days)
     """
-    now = now or datetime.now(TH)
-    end = min(d2, today)
-
     def unit_of_row(s):
         return "box" if _is_box(s.get("product_name")) else "pack"
 
@@ -1146,14 +1245,9 @@ def unsold_core(stock_rows, period_sales, history_sales, events, track_start, d1
         if e.get("sku_id"):
             ev[key(e["machine_id"], e["sku_id"], "box" if e.get("is_box") else "pack", e.get("slot_number"))].append(e)
 
-    sold = collections.Counter()
-    for r in period_sales:
-        sold[(r["machine_id"], r.get("sku_id"))] += _packs_of(r, ppb)
-    sale_times = collections.defaultdict(list)          # รายสินค้า — วันขายล่าสุด
     key_sales = collections.defaultdict(list)           # รายคีย์ (ซอง/กล่อง · ช่อง VMS) — หลักฐานว่าขายจนหมด
     for r in history_sales:
         t = _th_dt(r["sold_at"])
-        sale_times[(r["machine_id"], r.get("sku_id"))].append(t)
         unit = r.get("unit") or ("box" if _is_box(r.get("product_name_raw")) else "pack")
         packs = _packs_of(r, ppb)
         n = int((ppb or {}).get(r.get("sku_id")) or 0)
@@ -1161,8 +1255,6 @@ def unsold_core(stock_rows, period_sales, history_sales, events, track_start, d1
         slot = r.get("slot_number")
         key_sales[(r["machine_id"], r.get("sku_id"), unit,
                    _slot_norm(slot) if r["machine_id"] in slot_grain else None)].append((t, units))
-    for v in sale_times.values():
-        v.sort()
     for v in key_sales.values():
         v.sort()
 
@@ -1170,10 +1262,102 @@ def unsold_core(stock_rows, period_sales, history_sales, events, track_start, d1
     # เรียงตายตัว — เดิมวนจาก set ลำดับเปลี่ยนตาม hash seed รายการที่ตัดเหลือ 10 ตัวจึงไม่เหมือนกันแต่ละรอบ
     for k in sorted(set(cur) | set(ev), key=lambda k: (k[0], k[1], k[2], k[3] or "")):
         keys_of[k[:2]].append(k)
+    return cur, ev, key_sales, keys_of
+
+
+def on_sale_days(stock_rows, events, sales_rows, days, now, ppb=None, slot_grain=frozenset(),
+                 machine_start=None, machine_end=None, sku_first=None):
+    """วันไหนบ้างที่สินค้า "มีของให้ขาย" ในตู้ไหนสักตู้ (ฟังก์ชันล้วน) → set ของวัน
+
+    ไทม์ไลน์ชุดเดียวกับ unsold_core: ภาพตอนเที่ยง · สินค้าอยู่ในช่องที่ไม่ว่าง
+    machine_start / machine_end  {ตู้: วันแรก / วันสุดท้ายที่ตู้ขาย} — นอกช่วงนั้นไม่นับว่ามีของ (ตู้ที่ปิดแล้วยังมีแถวสต็อกค้าง)
+    sku_first  {SKU: วันแรกที่มีหลักฐานว่ามีสินค้านี้ (ขายได้/เติมครั้งแรก)} — ก่อนนั้นไม่นับ
+               ⚠️ ของที่ลงตู้ก่อนมีแถว SKU เหตุการณ์ช่องได้ sku_id ว่าง ไทม์ไลน์เลยเดาว่าอยู่มาตั้งแต่ตู้เปิด
+                  (OP 18 ที่ chukes ขายครั้งแรก 22 พ.ย. แต่นับว่ามีของทั้งเดือน)
+    วันที่มียอดขายนับว่ามีของเสมอ — ของลงตู้หลังรอบซิงค์แล้วขายได้ก่อนรอบถัดไปเห็น
+
+    4 ธ.ค. 2026 Hermes ตอบเฉลี่ย M7 = ยอด ÷ 4 วัน ทั้งที่สินค้าเพิ่งลงตู้วันที่ 3 → เจ้าของสั่งนับเฉพาะวันที่มีของขาย
+    """
+    cur, ev, key_sales, keys_of = _slot_keys(stock_rows, events, sales_rows, ppb, slot_grain)
+    lines = []
+    for (mid, sku), ks in keys_of.items():
+        start, last = (machine_start or {}).get(mid), (machine_end or {}).get(mid)
+        first = (sku_first or {}).get(sku)
+        floor = datetime(start.year, start.month, start.day, tzinfo=TH) if start else _FAR_PAST
+        lines += [(first, last, _key_timeline(ev.get(k, []), cur.get(k), key_sales.get(k, []), floor)) for k in ks]
+    out = {day for day in days
+           if any((first is None or day >= first) and (last is None or day <= last)
+                  and _inside(_noon(day, now), p) and not _inside(_noon(day, now), e)
+                  for first, last, (p, e) in lines)}
+    sold = {_th_dt(r["sold_at"]).date() for r in sales_rows}
+    return out | (sold & set(days))
+
+
+def _day_spans_th(days):
+    """[1 ธ.ค., 2 ธ.ค., 5 ธ.ค.] → '1–2 ธ.ค. · 5 ธ.ค.'"""
+    spans = []
+    for d in sorted(days):
+        if spans and d == spans[-1][1] + timedelta(days=1):
+            spans[-1][1] = d
+        else:
+            spans.append([d, d])
+    return " · ".join(thai_date(a) if a == b else
+                      (f"{a.day}–{thai_date(b)}" if a.month == b.month else f"{thai_date(a)} – {thai_date(b)}")
+                      for a, b in spans)
+
+
+def per_day_basis(d1, d2, today, on_sale=None):
+    """วันที่ใช้หาร "เฉลี่ยต่อวัน" (ฟังก์ชันล้วน) → (วันที่นับ [เรียง], หมายเหตุ [])
+
+    นับเฉพาะวันที่ครบวันแล้ว (ก่อนวันนี้) · on_sale = set วันที่มีของให้ขาย (ถามสินค้าเจาะจง) หรือ None = ทุกวัน
+    เดิมหารด้วยจำนวนวันทั้งช่วง: สินค้าเพิ่งลงตู้ + วันนี้ที่ยังขายไม่จบวัน ดึงค่าเฉลี่ยลงต่ำกว่าจริง (M7 · 4 ธ.ค. 2026)
+    """
+    end = min(d2, today - timedelta(days=1))
+    span = [d1 + timedelta(days=i) for i in range((end - d1).days + 1)] if end >= d1 else []
+    counted = [d for d in span if on_sale is None or d in on_sale]
+    notes = []
+    gone = [d for d in span if d not in counted]
+    if gone:
+        notes.append(f"ไม่นับวันที่ไม่มีของในตู้: {_day_spans_th(gone)}")
+    if d2 >= today and d1 <= today:
+        notes.append(f"ไม่นับวันนี้ ({thai_date(today)}) ที่ยังไม่จบวัน")
+    return counted, notes
+
+
+def unsold_core(stock_rows, period_sales, history_sales, events, track_start, d1, d2, max_packs,
+                today, now=None, ppb=None, slot_grain=frozenset(), machine_start=None):
+    """สินค้าที่ขายได้ <= max_packs ซองในช่วง [d1, d2] พร้อมจำนวนวันที่มีของให้ขายจริง (ฟังก์ชันล้วน — ทดสอบได้)
+
+    stock_rows     แถว machine_stock ตอนนี้ (ช่องละแถว)
+    period_sales   แถวขายในช่วงที่ถาม · history_sales แถวขายทุกช่วงของ SKU ที่เข้าข่าย (หาวันขายล่าสุด)
+    events         slot_refill_events ทุกแบบ (refill / swap_in / swap_out) ของ SKU ที่เข้าข่าย
+    track_start    {ตู้: วันแรกที่มีประวัติช่อง}
+    slot_grain     ตู้ที่เก็บเหตุการณ์รายช่อง (VMS) — ตู้อื่นรวมทั้ง SKU
+    machine_start  {ตู้: เวลาที่ตู้เริ่มขาย} — ก่อนหน้านั้นไม่นับว่ามีของ
+
+    นับ "วันที่มีของให้ขาย" จากภาพตอนเที่ยงของแต่ละวัน: สินค้าอยู่ในช่องไหนสักช่องที่ไม่ว่าง
+    · unsold = ช่วงที่ถามขายได้ไม่เกินเกณฑ์ และมีของให้ขายอย่างน้อย 14 วัน (มองย้อนอย่างน้อย 14 วันเสมอ —
+      ถามแค่ 7 วันก็ไม่เรียกของที่เพิ่งลงตู้ว่าขายไม่ออก) · short = มีของไม่ถึงเกณฑ์ · empty = อยู่ในตู้แต่ช่องว่างทั้งช่วง
+    · ไม่อยู่ในตู้เลยตลอดช่วง (ลงตู้หลังช่วงนั้น) = ไม่นับ — เดิมขึ้นเป็น "เพิ่งลงตู้" พร้อมจำนวนวันติดลบ
+
+    30 ต.ค. 2026 Hermes เอารายการยอดขายมาเทียบกับสต็อกเอง แล้วนับสินค้าที่ขายได้ 4 ตัวเป็น "ขายไม่ออก"
+    → ให้เครื่องมือเทียบให้เสร็จ และบอกเหตุที่ "ขายไม่ได้แต่ไม่ใช่ขายไม่ออก"
+    """
+    now = now or datetime.now(TH)
+    end = min(d2, today)
+    cur, ev, key_sales, keys_of = _slot_keys(stock_rows, events, history_sales, ppb, slot_grain)
+
+    sold = collections.Counter()
+    for r in period_sales:
+        sold[(r["machine_id"], r.get("sku_id"))] += _packs_of(r, ppb)
+    sale_times = collections.defaultdict(list)          # รายสินค้า — วันขายล่าสุด
+    for r in history_sales:
+        sale_times[(r["machine_id"], r.get("sku_id"))].append(_th_dt(r["sold_at"]))
+    for v in sale_times.values():
+        v.sort()
 
     def noon(day):
-        t = datetime(day.year, day.month, day.day, 12, tzinfo=TH)
-        return min(t, now) if day == now.date() else t
+        return _noon(day, now)
 
     window_start = min(d1, end - timedelta(days=NEW_GRACE_DAYS - 1))
     days = [window_start + timedelta(days=i) for i in range((end - window_start).days + 1)]
