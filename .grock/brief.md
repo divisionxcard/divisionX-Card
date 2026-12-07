@@ -8,7 +8,7 @@ DivisionX Card เป็นธุรกิจตู้กดการ์ดส�
 ## ระบบและข้อมูลที่มีอยู่
 - repo นี้คือระบบหลังบ้าน: ดึงข้อมูลจากตู้ → เก็บใน Supabase → เว็บ Next.js (`deploy/`, deploy บน Vercel) + ช่วยงานการตลาด
 - แหล่งความจริงของระบบ: `CLAUDE.md` (สถาปัตยกรรม หน้าเว็บ ระบบต้นทุน การ sync จุดเฝ้าระวัง) · ตัวชี้ทาง: `AGENTS.md`
-- สินค้า: SKU 21 รายการ กลุ่ม OP (01–15), PRB 01–02, EB (01–04) — รายละเอียดซอง/กล่องอยู่ใน `CLAUDE.md` หัวข้อ SKU Reference
+- สินค้า: SKU 59 รายการ (เปิดใช้งาน 49 · นับ 7 ธ.ค. 2026) 9 ค่าย — One Piece (OP 01–18 · EB 01–05 · PRB 01–02) · Dragon Ball · Pokemon · Naruto · Yu-Gi-Oh · My Little Pony · Mobile Legends · Solo Leveling · Transformers — รายละเอียดซอง/กล่องอยู่ใน `CLAUDE.md` หัวข้อ SKU Reference · ตัวเลขล่าสุดดูตาราง `skus`
 
 ## กติกาที่ทีม AI ต้องทำตาม
 - ตอบเป็นภาษาไทย โค้ดและคอมเมนต์ตามสไตล์เดิมของ repo

@@ -219,14 +219,35 @@ GitHub Actions → VMS Daily Sync → Run workflow:
 
 ---
 
-## SKU Reference (21 รายการ)
+## SKU Reference
 
-| กลุ่ม | จำนวน | ซอง/กล่อง | กล่อง/Cotton |
-|-------|-------|----------|-------------|
-| OP (01-15) | 15 | 24 | 12 |
-| PRB 01 | 1 | 10 | **10** |
-| PRB 02 | 1 | 10 | **20** |
-| EB (01-04) | 4 | 24 | 12 |
+> นับจากตาราง `skus` เมื่อ 7 ธ.ค. 2026: **59 รายการ · เปิดใช้งาน 49 · 9 ค่าย**
+> ตัวเลขเปลี่ยนทุกครั้งที่เพิ่มชุดใหม่ — แหล่งความจริงคือตาราง `skus` (`packs_per_box` · `boxes_per_cotton` · `is_active`)
+> ⚠️ `.grock/project.json` ดึงหัวข้อนี้ด้วยชื่อ `CLAUDE.md#SKU Reference` — เปลี่ยนชื่อหัวข้อต้องแก้ที่นั่นด้วย
+
+| ค่าย | SKU | จำนวน | ซอง/กล่อง | กล่อง/Cotton |
+|------|-----|-------|----------|-------------|
+| One Piece | OP 01–18 | 18 | 24 | 12 |
+| One Piece | EB 01–05 | 5 | 24 | 12 |
+| One Piece | PRB 01 | 1 | 10 | **10** |
+| One Piece | PRB 02 | 1 | 10 | **20** |
+| Dragon Ball | FB 01–15 (เปิดใช้ 8: 01–06 · 08 · 09) | 15 | 24 | 12 |
+| Dragon Ball | B29 (UB02 · ปิดใช้) | 1 | 24 | 12 |
+| Pokemon | PKM Ninja · PKM M5 Abyss Eye · PKM M7 Hadou Seeker | 3 | 30 | 12 |
+| Pokemon | PKM Dream EX | 1 | 10 | 12 |
+| Pokemon | PKM Ghost (ปิดใช้ · ชื่อเดิมของ M5 Abyss Eye) | 1 | 30 | 12 |
+| Naruto | NRT Series - 01 · 02 | 2 | 30 | 12 |
+| Naruto | NRT Jin - 1 · 2 | 2 | 10 | 12 |
+| Yu-Gi-Oh | YGH Chaos Origins | 1 | 30 | 12 |
+| Yu-Gi-Oh | YGH The Revals · YGH UT01 · YGH The Heroes (ปิดใช้) | 3 | 15 | 12 |
+| My Little Pony | MLP BP-01 | 1 | 20 | 12 |
+| My Little Pony | MLP SEA02 | 1 | 30 | 12 |
+| Mobile Legends | MLBB HOD - 02 | 1 | 20 | 12 |
+| Solo Leveling | SLL UA 51 | 1 | 16 | 12 |
+| Transformers | TF Overdrive 01 | 1 | 15 | 12 |
+
+- PKM M7 Hadou Seeker ขายเป็นซองอย่างเดียว (กล่องใหญ่เกินช่องตู้)
+- กล่อง/Cotton ของค่ายนอก One Piece เป็นค่าในฐานข้อมูล (12 ทุกตัว) — ใช้เฉพาะหน้าจัดการสต็อก/รับสินค้าเข้า ไม่เกี่ยวกับยอดขายและกำไร
 
 ---
 
