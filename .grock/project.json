@@ -1,0 +1,69 @@
+{
+  "name": "divisionX Card",
+  "template": "generic",
+  "keywords": [
+    "DivisionX",
+    "การ์ด",
+    "การ์ดสะสม",
+    "ตู้การ์ด",
+    "ตู้กด",
+    "กล่องสุ่ม",
+    "ซองการ์ด",
+    "SKU",
+    "สต็อก",
+    "เติมตู้",
+    "ห้าง",
+    "VMS"
+  ],
+  "context": {
+    "always": [
+      "AGENTS.md",
+      "CLAUDE.md#SKU Reference (21 รายการ)"
+    ],
+    "docsIndex": [
+      "docs/*.md",
+      "docs/**/*.md"
+    ],
+    "maxChars": 24000,
+    "placement": "user",
+    "maxCharsPerFile": 8000,
+    "tree": {
+      "depth": 2,
+      "maxEntries": 100,
+      "ignore": [
+        "Video",
+        "temp",
+        "backups",
+        "openclaw",
+        "remotion",
+        "hyperframes",
+        "Stock-Management-",
+        "image",
+        "node_modules"
+      ]
+    }
+  },
+  "plan": {
+    "roles": [],
+    "maxTasks": 8
+  },
+  "roles": {},
+  "agents": {},
+  "permissions": {},
+  "qa": {
+    "maxAttempts": 3,
+    "passScore": 70
+  },
+  "budget": {
+    "maxUsdPerJob": 2
+  },
+  "output": {
+    "dir": ".grock/out"
+  },
+  "cache": {
+    "ttl": "5m"
+  },
+  "image": {
+    "size": "square"
+  }
+}
