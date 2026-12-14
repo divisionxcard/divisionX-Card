@@ -82,8 +82,19 @@ def parse_dt(value):
     return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
 
 
-def compute_sold(events, sales):
-    """คืน dict: event_id → sold_between ที่ควรเป็น"""
+def sold_in_slot_units(sold_packs, is_box, sku_id, ppb_map):
+    """แถวขายเก็บเป็นซองเสมอ · ช่องกล่อง (grain=slot) ต้องลงหน่วยกล่องให้ตรงกับ qty_before/after
+    (กติกาเดียวกับ slot_tracking._sold_in_slot_units — เปลี่ยนต้องเปลี่ยนคู่กัน)"""
+    if not is_box or not sold_packs:
+        return sold_packs
+    ppb = (ppb_map or {}).get(sku_id) or 0
+    if ppb <= 0:
+        return sold_packs
+    return int(round(sold_packs / ppb))
+
+
+def compute_sold(events, sales, ppb_map=None):
+    """คืน dict: event_id → sold_between ที่ควรเป็น (หน่วยเดียวกับ qty_before/after ของแถวนั้น)"""
     by_slot = collections.defaultdict(list)   # (machine, slot) → [(เวลา, จำนวน)]
     by_sku = collections.defaultdict(list)    # (machine, sku)  → [(เวลา, จำนวน)]
     for s in sales:
@@ -103,8 +114,8 @@ def compute_sold(events, sales):
         if e["grain"] != "slot":
             continue
         a, b = parse_dt(e["prev_synced_at"]), parse_dt(e["synced_at"])
-        result[e["id"]] = sum(q for t, q in by_slot.get((e["machine_id"], e["slot_number"]), [])
-                              if a < t <= b)
+        packs = sum(q for t, q in by_slot.get((e["machine_id"], e["slot_number"]), []) if a < t <= b)
+        result[e["id"]] = sold_in_slot_units(packs, e.get("is_box"), e.get("sku_id"), ppb_map)
 
     # ── grain='sku' (WW/Vendos) — รวมต่อ (ตู้, sku) ใน batch เดียวกัน แล้วลงหน่วย pack ก่อน ──
     batches = collections.defaultdict(list)
@@ -131,6 +142,11 @@ def main():
     ap.add_argument("--days", type=int, default=3, help="ย้อนหลังกี่วันจาก synced_at (default 3)")
     ap.add_argument("--all", action="store_true", help="ทั้งตาราง (ไม่สนใจ --days)")
     ap.add_argument("--dry-run", action="store_true", help="ดูอย่างเดียว ไม่ update")
+    ap.add_argument("--zero-phantom", action="store_true",
+                    help="เฉพาะช่องกล่อง (grain=slot · is_box): แถวที่คำนวณใหม่แล้ว qty_added ≤ 0 (ไม่ใช่การเติมจริง) "
+                         "→ ตั้ง qty_added=0 คงแถวไว้ (เจ้าของเลือก 14 ธ.ค. 2026 สำหรับ event ปลอมจากบั๊กหน่วยช่องกล่อง) "
+                         "· แถวอื่นที่ ≤ 0 ยังข้ามให้คนดูเหมือนเดิม")
+    ap.add_argument("--platform", help="จำกัดยี่ห้อตู้ เช่น vms / worldwide (ค่าว่าง = ทุกยี่ห้อ)")
     args = ap.parse_args()
 
     if not SB_URL or not SB_KEY:
@@ -139,11 +155,13 @@ def main():
     q = ("slot_refill_events?select=id,machine_id,platform,grain,slot_number,sku_id,is_box,"
          "qty_before,qty_after,sold_between,qty_added,prev_synced_at,synced_at"
          "&change_type=eq.refill&manual_adjusted=is.false&prev_synced_at=not.is.null")
+    if args.platform:
+        q += f"&platform=eq.{args.platform}"
     if not args.all:
         since = (datetime.now(timezone.utc) - timedelta(days=args.days)).strftime("%Y-%m-%dT%H:%M:%S")
         q += f"&synced_at=gte.{since}"
     events = sb_get(q)
-    scope = "ทั้งตาราง" if args.all else f"{args.days} วันล่าสุด"
+    scope = ("ทั้งตาราง" if args.all else f"{args.days} วันล่าสุด") + (f" · {args.platform}" if args.platform else "")
     if not events:
         print(f"[recompute] ไม่มี refill event ใน {scope} — จบ")
         return
@@ -151,18 +169,26 @@ def main():
     lo = min(parse_dt(e["prev_synced_at"]) for e in events)
     sales = sb_get("sales?select=machine_id,slot_number,sku_id,quantity_sold,sold_at"
                    f"&sold_at=gte.{lo.strftime('%Y-%m-%dT%H:%M:%S')}")
+    ppb_map = {r["sku_id"]: r.get("packs_per_box")
+               for r in sb_get("skus?select=sku_id,packs_per_box")}
     print(f"[recompute] {scope} · refill events {len(events)} · sales {len(sales)} แถว")
 
-    want = compute_sold(events, sales)
+    want = compute_sold(events, sales, ppb_map)
     changes, skipped = [], []
     for e in events:
         new_sold = want.get(e["id"], e["sold_between"])
         new_added = (e["qty_after"] - e["qty_before"]) + new_sold
-        if new_sold == e["sold_between"] and new_added == e["qty_added"]:
-            continue
         if new_added <= 0:
-            # คำนวณใหม่แล้วกลายเป็นไม่ใช่การเติม — ไม่ลบทิ้งเอง ให้คนดู
-            skipped.append((e, new_sold, new_added))
+            # คำนวณใหม่แล้วกลายเป็นไม่ใช่การเติม (เช่น ขายกล่องออกเฉย ๆ)
+            if args.zero_phantom and e["grain"] == "slot" and e.get("is_box"):
+                if new_sold != e["sold_between"] or e["qty_added"] != 0:
+                    changes.append((e, new_sold, 0))     # ตั้ง 0 คงแถว ไม่ลบ
+                continue
+            if new_sold == e["sold_between"] and new_added == e["qty_added"]:
+                continue
+            skipped.append((e, new_sold, new_added))     # ไม่ลบทิ้งเอง ให้คนดู
+            continue
+        if new_sold == e["sold_between"] and new_added == e["qty_added"]:
             continue
         changes.append((e, new_sold, new_added))
 
@@ -171,7 +197,9 @@ def main():
         return
 
     delta = sum(n - e["qty_added"] for e, _, n in changes)
-    print(f"[recompute] ต้องแก้ {len(changes)} แถว · qty_added รวมเปลี่ยน {delta:+d} ซอง")
+    zeroed = sum(1 for _, _, n in changes if n == 0)
+    print(f"[recompute] ต้องแก้ {len(changes)} แถว · qty_added รวมเปลี่ยน {delta:+d} "
+          f"(หน่วยตามแถว: ซอง/กล่อง)" + (f" · ตั้งเป็น 0 {zeroed} แถว" if zeroed else ""))
     for e, new_sold, new_added in changes[:15]:
         who = f"{e['machine_id']} ช่อง {e['slot_number']}" if e["grain"] == "slot" else f"{e['machine_id']} {e['sku_id']}"
         print(f"   id={e['id']:<5} {who:<24} sold {e['sold_between']}→{new_sold} · "

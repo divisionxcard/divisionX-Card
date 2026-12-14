@@ -39,6 +39,21 @@ def _parse_dt(value) -> datetime | None:
     return dt
 
 
+def _sold_in_slot_units(sold_packs: int, is_box: bool, sku_id, ppb_map: dict) -> int:
+    """แปลงยอดขายระหว่างรอบให้เป็นหน่วยเดียวกับ remain ของช่อง
+
+    แถวขาย (sales.quantity_sold) เก็บเป็น **ซอง** เสมอ แม้ขายเป็นกล่อง (1 กล่อง OP = 24)
+    แต่ remain ของช่องกล่องนับเป็น **กล่อง** — เอามาบวกกันตรง ๆ ได้ event "เติม" ปลอม
+    (เคสจริง: ชลบุรี ช่อง 009 ขายออก 3 กล่อง → บันทึกว่าเติม 69 · 14 ธ.ค. 2026)
+    ช่องกล่อง → ซอง ÷ ซองต่อกล่อง · ไม่รู้ซองต่อกล่อง → คงเดิม (ไม่เดา)"""
+    if not is_box or not sold_packs:
+        return sold_packs
+    ppb = ppb_map.get(sku_id) or 0
+    if ppb <= 0:
+        return sold_packs
+    return int(round(sold_packs / ppb))
+
+
 def _identity(platform: str, rec: dict):
     """product identity ของ record (ใช้เช็คว่าเปลี่ยนของไหม)
     VMS = product_id (เชื่อถือได้สุด) · WW = sku_id หรือ product_name"""
@@ -134,8 +149,15 @@ def track_refill_events(supabase, platform: str, current_records: list[dict],
     }
 
     if platform == "vms":
+        # ซองต่อกล่องของแต่ละ SKU — ช่องกล่องต้องแปลงยอดขาย (ซอง) เป็นกล่องก่อนคิด qty_added
+        ppb_map: dict = {}
+        try:
+            res = supabase.table("skus").select("sku_id, packs_per_box").execute()
+            ppb_map = {r["sku_id"]: r.get("packs_per_box") for r in (res.data or [])}
+        except Exception as e:
+            print(f"  ⚠️  slot_tracking: โหลด skus ไม่ได้ (ช่องกล่องจะคิดยอดขายเป็นซอง): {e}")
         events = _build_vms_events(current_records, prev_by_slot, sold_by_slot,
-                                   machines_with_prev, prev_synced_by_machine, base)
+                                   machines_with_prev, prev_synced_by_machine, base, ppb_map)
     else:
         events = _build_ww_events(current_records, prev_rows, sold_by_sku,
                                   machines_with_prev, prev_synced_by_machine, base)
@@ -222,8 +244,10 @@ def _alert_swaps(supabase, platform, events, synced_at):
 
 
 def _build_vms_events(current_records, prev_by_slot, sold_by_slot,
-                      machines_with_prev, prev_synced_by_machine, base) -> list[dict]:
-    """VMS grain='slot' · ต่อช่อง · identity = product_id"""
+                      machines_with_prev, prev_synced_by_machine, base, ppb_map=None) -> list[dict]:
+    """VMS grain='slot' · ต่อช่อง · identity = product_id
+    sold_between/qty_added ลงหน่วยเดียวกับ remain ของช่อง (ช่องกล่อง = กล่อง · ดู _sold_in_slot_units)"""
+    ppb_map = ppb_map or {}
     events = []
     for rec in current_records:
         mid = rec["machine_id"]
@@ -254,7 +278,7 @@ def _build_vms_events(current_records, prev_by_slot, sold_by_slot,
 
         if id_old == id_new:
             # ของเดิม → เติม?
-            sold = sold_by_slot.get(key, 0)
+            sold = _sold_in_slot_units(sold_by_slot.get(key, 0), _isbox(pname), sku, ppb_map)
             qty_added = (after - before) + sold
             if qty_added > 0:
                 events.append({**base, "machine_id": mid, "slot_number": slot,
@@ -264,7 +288,8 @@ def _build_vms_events(current_records, prev_by_slot, sold_by_slot,
                                "prev_synced_at": prev_synced})
         else:
             # เปลี่ยนของ → swap_out (ของเก่า) + swap_in (ของใหม่)
-            sold_old = sold_by_slot.get(key, 0)
+            sold_old = _sold_in_slot_units(sold_by_slot.get(key, 0), _isbox(prev.get("product_name")),
+                                           prev.get("sku_id"), ppb_map)
             events.append({**base, "machine_id": mid, "slot_number": slot,
                            "sku_id": prev.get("sku_id"), "is_box": _isbox(prev.get("product_name")),
                            "product_name": prev.get("product_name"),

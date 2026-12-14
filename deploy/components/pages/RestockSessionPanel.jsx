@@ -287,7 +287,9 @@ export default function RestockSessionPanel({ machines = [], skus = [], profile 
 
 // ── ตารางสรุปการเติม (1 แถว/refill event · แก้ qty_added ได้) ──
 function RefillTable({ events, nameOf, eventPacks, editId, editVal, setEditVal, onEdit, onSave, onCancelEdit, emptyHint }) {
-  const refills = (events || []).filter((e) => e.change_type === "refill")
+  // qty_added 0 ที่ไม่ได้แก้ด้วยมือ = แถวที่ตัวซ่อมตัดสินแล้วว่าไม่ใช่การเติมจริง
+  // (event ปลอมจากบั๊กหน่วยช่องกล่อง · เจ้าของเลือกคงแถวไว้ 14 ธ.ค. 2026) — ไม่โชว์ในตาราง
+  const refills = (events || []).filter((e) => e.change_type === "refill" && ((e.qty_added || 0) > 0 || e.manual_adjusted))
   if (refills.length === 0) {
     return <p style={{ margin: 0, fontSize: 12, color: "var(--dx-text-muted)", padding: "10px 0" }}>{emptyHint}</p>
   }
