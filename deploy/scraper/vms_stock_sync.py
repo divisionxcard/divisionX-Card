@@ -506,6 +506,15 @@ def main():
         for r in all_records:
             r.pop("empty_since", None)
 
+    # แจ้งเตือนช่องที่ยังเป็น 0 ทั้งที่รอบนี้มีการกดเติมช่องอื่น — จับเคสใส่ของแล้วลืมกดเติม
+    # (ชลบุรี ช่อง 009 ค้าง 6–13 ธ.ค. 2026) · ต้องอยู่ก่อน save (เทียบรอบก่อน) และหลัง mark_empty
+    try:
+        from slot_forgotten import apply as alert_forgotten
+        alert_forgotten(supabase, all_records, synced_at)
+    except Exception as e:
+        # แจ้งเตือนพลาดต้องไม่ทำให้ sync ล้ม
+        print(f"⚠️  แจ้งเตือนช่องค้าง 0 หลังรอบเติมไม่สำเร็จ: {e}")
+
     save_to_supabase(all_records)
 
     # Layer 5: ลบช่องที่ VMS เลิกส่งแล้ว — หลัง save เสมอ

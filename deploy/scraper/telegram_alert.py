@@ -336,6 +336,68 @@ def alert_slot_overfilled(machine_id, machine_name, items, cap, synced_at=None):
                         reply_markup={"inline_keyboard": buttons})
 
 
+_TH_MONTHS = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.",
+              "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."]
+
+
+def _th_short(iso):
+    """iso UTC (naive = UTC) → '6 ธ.ค. 00:10' เวลาไทย · parse ไม่ได้คืน None"""
+    if not iso:
+        return None
+    try:
+        from datetime import timezone, timedelta
+        dt = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.astimezone(timezone(timedelta(hours=7)))
+        return f"{dt.day} {_TH_MONTHS[dt.month - 1]} {dt:%H:%M}"
+    except (ValueError, IndexError):
+        return None
+
+
+def forgotten_refill_text(machine_id, machine_name, refilled, stuck, synced_at=None):
+    """ข้อความเตือน "รอบเติมแล้ว แต่ยังมีช่องเป็น 0" — แยกออกมาให้ทดสอบได้โดยไม่ต้องยิงจริง
+
+    stuck: จาก slot_forgotten.find_forgotten (มี since_prev บอกว่าค้างจากก่อนรอบ หรือหมดระหว่างรอบ)
+    """
+    label = machine_name or f"ตู้ {machine_id}"
+    parts = [
+        f"🔔 <b>เติมตู้แล้ว แต่ยังมีช่องเป็น 0</b>\n<b>{_esc(label)}</b>\n",
+        f"\nรอบนี้กดเติม/สลับไป {refilled} ช่อง แต่อีก <b>{len(stuck)} ช่อง</b>ยังเป็น 0:\n",
+    ]
+    for s in stuck[:20]:
+        name = s.get("product_name") or _sheet_sku(s.get("sku_id")) or "—"
+        if s.get("since_prev"):
+            since = _th_short(s.get("empty_since"))
+            tag = f"ว่างตั้งแต่ {since}" if since else "ว่างค้างจากก่อนรอบ"
+        else:
+            tag = "หมดระหว่างรอบนี้"
+        parts.append(f"\n• ช่อง <code>{_esc(s.get('slot_number'))}</code> {_esc(name)} · {tag}")
+    if len(stuck) > 20:
+        parts.append(f"\n\n<i>...และอีก {len(stuck) - 20} ช่อง</i>")
+    # ต้องบอกให้ชัดว่าทำไมสำคัญ — ตู้ VMS ไม่ขายช่องที่ตัวเลขเป็น 0 ต่อให้มีของอยู่จริง
+    parts.append("\n\n👉 ถ้าใส่ของช่องนี้ไปแล้ว อย่าลืม<b>กดเติมในหลังบ้าน</b> "
+                 "— ตู้จะขึ้นว่าหมดและไม่ขายจนกว่าจะกด\n"
+                 "ถ้าไม่มีของให้เติม ไม่ต้องทำอะไร")
+    if synced_at:
+        parts.append(f"\n\n<i>ตรวจพบจากการซิงค์ {_esc(_th_short(synced_at) or str(synced_at)[:16])}</i>")
+    return "".join(parts)
+
+
+def alert_forgotten_refill(machine_id, machine_name, refilled, stuck, synced_at=None):
+    """ส่งเข้ากลุ่ม Admin เมื่อรอบเติมของตู้ยังทิ้งช่องที่เป็น 0 ไว้ (เคสชลบุรี 6–13 ธ.ค. 2026)
+
+    ⚠️ ส่งทุกรอบเติมที่ยังมีช่องค้าง ไม่ใช่ครั้งเดียว — รอบเติมเกิดสัปดาห์ละครั้งสองครั้งต่อตู้
+       เงียบไปแล้วลืมอีกรอบ = ช่องนั้นปิดขายต่ออีกสัปดาห์
+    """
+    if not stuck:
+        return None
+    buttons = [[{"text": "📋 ดูสต็อกหน้าตู้", "url": PAGESLOTS_URL}]]
+    return send_message(ADMIN_CHAT_ID,
+                        forgotten_refill_text(machine_id, machine_name, refilled, stuck, synced_at),
+                        reply_markup={"inline_keyboard": buttons})
+
+
 if __name__ == "__main__":
     # Smoke test (run python telegram_alert.py)
     import sys
